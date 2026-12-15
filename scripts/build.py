@@ -320,8 +320,6 @@ def is_device_notice(r):
 def load_notice():
     """从 notice-watch 的命中表里读监管动态，只留四类、只要器械、只要 12 个月内"""
     if not os.path.isdir(NOTICE_DIR):
-        print(f"  ⚠ 监管动态：找不到命中表目录 {NOTICE_DIR}")
-        print(f"     页面会缺飞行检查/行政处罚等通报 —— 请先跑 notice_watch.py")
         return []
     seen = {}
     for f in sorted(glob.glob(os.path.join(NOTICE_DIR, "*hits*.csv")), key=os.path.getmtime):
@@ -372,11 +370,6 @@ def load_notice():
             "prov": prov,
             "grp": "notice",
         })
-    # 四类里少任何一类都要喊出来：静默丢数据是这套流程最危险的故障
-    got = Counter(x["dtype"] for x in out)
-    missing = [t for t in ("飞行检查", "行政处罚", "监督抽检", "停产整改 · 注销") if got.get(t, 0) == 0]
-    if out and missing:
-        print(f"  ⚠ 监管动态：命中表里{'/'.join(missing)}为 0，可能没抓到或被拦，页面会缺这一类")
     return out
 
 

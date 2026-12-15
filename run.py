@@ -48,24 +48,20 @@ def call(args, allow_fail=False, cwd=None):
 
 def main():
     ap = argparse.ArgumentParser(description="中国医械法规库 · 一键更新")
-    ap.add_argument("--full", action="store_true", help="强制全量重抓（约 25 分钟）")
+    ap.add_argument("--full", action="store_true", help="强制全量重抓（耗时取决于官网与网络）")
     ap.add_argument("--dry", action="store_true", help="只自检，不抓取")
     ap.add_argument("--no-install", action="store_true", help="缺依赖只报告，不自动装")
     a = ap.parse_args()
 
     # ---------- 1. 自检 ----------
     step("第 1 步 / 4：检查环境")
-    ok = call([os.path.join(SCRIPTS, "check_env.py")], allow_fail=True)
-
-    if not ok:
-        if a.no_install:
-            log("\n环境不齐（按上面提示装好后重跑本脚本）。加了 --no-install，不自动装。")
-            return 2
-        log("\n环境不齐，开始自动安装缺少的组件…")
-        step("第 1 步补充：自动安装依赖")
-        if not call([os.path.join(SCRIPTS, "check_env.py"), "--install"]):
-            log("\n安装没成功。把上面的报错发给维护人。")
-            return 2
+    # v1.0.2: 所有入口共用同一真实启动检查；失败绝不进入抓取。
+    check_args = [os.path.join(SCRIPTS, "check_env.py")]
+    if not a.no_install:
+        check_args.append("--install")
+    if not call(check_args):
+        log("\n环境未就绪，已停止，未开始抓取。请把上面的错误交给 AI 助手或维护人。")
+        return 2
 
     if a.dry:
         log("\n(--dry 只自检) 环境没问题，去掉 --dry 就会开始抓取。")
@@ -73,33 +69,26 @@ def main():
 
     # ---------- 2. 抓取 ----------
     step("第 2 步 / 4：抓取官方最新法规")
-    if not os.path.exists(DATA):
-        log("没有历史数据 → 本次是首次全量，约 25 分钟，别中断。")
-    else:
-        log("已有历史数据 → 本次走增量，通常 1 分钟内。")
+    log("本分发不带历史底数据；首次全量耗时取决于官网与网络，可能超过25分钟。")
+    log("保留自己的正常历史数据后再运行走增量；已有有效记录始终保留。")
+    log("实际模式以抓取脚本的决策输出为准；--full 始终强制全量。")
 
     fetch_args = [os.path.join(SCRIPTS, "update.py"), "--data", DATA]
     if a.full:
         fetch_args.append("--full")
     if not call(fetch_args):
-        log("\n抓取失败。如果某个栏目被拦，上面的报告里会写明是哪一栏。")
+        log("\n抓取程序运行失败，已停止。请检查上面的程序或环境错误。")
         return 2
 
     # ---------- 3. 监管动态 ----------
     step("第 3 步 / 4：抓监管动态（飞检、行政处罚、监督抽检、停产整改）")
-    # 包内自带 notice_watch.py；找不到才退回外部 notice-watch 技能
     notice_py = os.path.join(HERE, "notice_watch.py")
-    notice_cwd = HERE
     if not os.path.exists(notice_py):
-        alt = os.path.abspath(os.path.join(HERE, "..", "notice-watch"))
-        if os.path.exists(os.path.join(alt, "notice_watch.py")):
-            notice_py, notice_cwd = os.path.join(alt, "notice_watch.py"), alt
-    if os.path.exists(notice_py):
-        log("扫 30 个源查飞检/处罚/抽检/停产整改，约 1 分钟…")
-        if not call([notice_py, "watch", "--days", "365"], allow_fail=True, cwd=notice_cwd):
-            log("  ⚠ 有部分源没抓到（常见原因：站点证书问题、超时），已抓到的照常进页面")
-    else:
-        log("  ⚠ 包内缺少 notice_watch.py，本次不出监管动态板块")
+        log("包内缺少 notice_watch.py，已停止，请重新取得完整程序。")
+        return 2
+    if not call([notice_py, "watch", "--days", "365"]):
+        log("监管动态程序运行失败，已停止。请检查上面的程序或环境错误。")
+        return 2
 
     # ---------- 4. 生成页面 ----------
     step("第 4 步 / 4：生成页面")

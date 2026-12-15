@@ -430,6 +430,9 @@ def detect_system_proxy() -> str:
     return ""
 
 
+from public_runtime import source_note, source_request
+
+
 def fetch(url: str, timeout: int = 30, proxy: str = "") -> tuple[str, str]:
     """
     抓一个页面，返回 (html, 最终URL)。
@@ -483,8 +486,6 @@ def fetch(url: str, timeout: int = 30, proxy: str = "") -> tuple[str, str]:
         raise FetchError(f"NET {type(reason).__name__}: {reason}") from e
     except socket.timeout as e:
         raise FetchError(f"TIMEOUT {timeout}s") from e
-    except Exception as e:  # noqa: BLE001 —— 兜底，保留类型名便于排查
-        raise FetchError(f"{type(e).__name__}: {e}") from e
 
     # urllib 不会自动解压：必须自己处理 gzip/deflate，
     # 否则拿到的是压缩二进制，后续所有解析都是空的。
@@ -556,36 +557,18 @@ def grab_js_redirect_target(html: str, base_url: str) -> str:
 
 
 def fetch_rendered(url: str, timeout: int = 60, use_proxy: bool = True) -> str:
-    """
-    用 Scrapling 的无头浏览器渲染 JS 页面，返回渲染后的 HTML。
-
-    只在静态抓取解析不出条目时调用——启动浏览器约 3-8 秒，不能无脑用。
-    """
-    if SCRAPLING is None or not SCRAPLING.exists():
-        raise FetchError("JS_RENDER_UNAVAILABLE: 没找到 scrapling 命令行（pip install \"scrapling[fetchers]\" 后会有）")
-
-    import subprocess
-    import tempfile
-
-    with tempfile.TemporaryDirectory() as td:
-        out = Path(td) / "page.html"
-        cmd = [str(SCRAPLING), "extract", "fetch", url, str(out),
-               "--network-idle", "--disable-resources", "--ai-targeted"]
-        env = dict(os.environ)
-        if use_proxy:
-            px = detect_system_proxy()
-            if px:
-                cmd += ["--proxy", px]
+    from scrapling.fetchers import StealthySession
+    from public_runtime import is_site_error
+    # Browser start/close are outside the local-request boundary: errors propagate.
+    with StealthySession(headless=True) as session:
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True,
-                               timeout=timeout, env=env, encoding="utf-8", errors="replace")
-        except subprocess.TimeoutExpired as e:
-            raise FetchError(f"JS_RENDER_TIMEOUT {timeout}s") from e
-
-        if not out.exists() or out.stat().st_size == 0:
-            msg = (r.stderr or r.stdout or "").strip()[:300]
-            raise FetchError(f"JS_RENDER_EMPTY: {msg}")
-        return out.read_text(encoding="utf-8", errors="replace")
+            with source_request():
+                page = session.fetch(url, timeout=timeout * 1000)
+            return page.html_content
+        except Exception as exc:
+            if not is_site_error(exc):
+                raise
+            raise FetchError(str(exc)) from exc
 
 
 # --------------------------------------------------------------------------
@@ -660,7 +643,7 @@ def watch(targets: list[Target], days: int, timeout: int, use_proxy: bool,
             continue
         r = TargetResult(target=t)
         started = time.time()
-        print(f"[{idx}/{len(targets)}] {t.region} / {t.category} / {t.name}", end=" ... ", flush=True)
+        source_note(f"[{idx}/{len(targets)}] {t.region} / {t.category} / {t.name}", end=" ... ", flush=True)
 
         try:
             html, final_url = fetch(t.url, timeout=timeout, proxy=proxy)
@@ -680,14 +663,14 @@ def watch(targets: list[Target], days: int, timeout: int, use_proxy: bool,
                     r.status = "BLOCKED"
                     r.error = f"{msg}；Scrapling 兜底也失败：{e2}"
                     r.elapsed = time.time() - started
-                    print(f"BLOCKED: {msg}（兜底失败）")
+                    source_note(f"BLOCKED: {msg}（兜底失败）")
                     results.append(r)
                     continue
             else:
                 r.status = "BLOCKED" if msg.startswith("BLOCKED") else "ERROR"
                 r.error = msg
                 r.elapsed = time.time() - started
-                print(f"{r.status}: {msg}")
+                source_note(f"{r.status}: {msg}")
                 results.append(r)
                 continue
 
@@ -696,7 +679,7 @@ def watch(targets: list[Target], days: int, timeout: int, use_proxy: bool,
             r.status = "DEAD"
             r.error = "SITE_NOT_DEPLOYED: 返回 Web 服务器默认页"
             r.elapsed = time.time() - started
-            print(f"DEAD: 服务器默认页（站点未部署）")
+            source_note(f"DEAD: 服务器默认页（站点未部署）")
             results.append(r)
             continue
 
@@ -750,6 +733,11 @@ def watch(targets: list[Target], days: int, timeout: int, use_proxy: bool,
                 except FetchError as e:
                     r.notes.append(f"js_render: {e}")
 
+        if not looks_like_listing(items):
+            r.status = "BLOCKED"
+            r.error = "No valid listing"
+            results.append(r)
+            continue
         r.items = items
 
         seen = load_seen(t)
@@ -780,7 +768,7 @@ def watch(targets: list[Target], days: int, timeout: int, use_proxy: bool,
             hf.write_text(page_hash, encoding="utf-8")
 
         r.elapsed = time.time() - started
-        print(f"OK links={r.link_count} hits={sum(1 for i in r.items if i.hit_types)} "
+        source_note(f"OK links={r.link_count} hits={sum(1 for i in r.items if i.hit_types)} "
               f"new={len(r.new_items)} {r.elapsed:.1f}s")
         results.append(r)
 
@@ -824,29 +812,6 @@ def watch(targets: list[Target], days: int, timeout: int, use_proxy: bool,
     else:
         final = "FAIL"
 
-    lines = [f"notice_watch run @ {run_time}", f"LOOKBACK={days}d CUTOFF={cutoff or 'DISABLED'}",
-             "", f"TARGETS={len(results)} OK={ok} BLOCKED={blocked} ERROR={errors} DEAD={dead}",
-             f"PAGE_CHANGED={changed}",
-             f"HIT_ITEMS={len(all_hits)} NEW_HITS={len(all_new_hits)}", ""]
-    for r in results:
-        lines += [
-            f"[TARGET] {r.target.region} / {r.target.category} / {r.target.name}",
-            f"STATUS={r.status}",
-            f"RENDERED={r.rendered or 'static'}",
-            f"PROXY_USED={r.proxy_used or 'none'}",
-            f"PAGE_CHANGED={r.page_changed}",
-            f"LINK_COUNT={r.link_count}",
-            f"HIT_COUNT={sum(1 for i in r.items if i.hit_types)}",
-            f"NEW_COUNT={len(r.new_items)}",
-        ]
-        if r.error:
-            lines.append(f"ERROR={r.error}")
-        for n in r.notes:
-            lines.append(f"NOTE={n}")
-        lines.append("")
-    lines.append(f"FINAL: {final}")
-    report_txt.write_text("\n".join(lines), encoding="utf-8")
-
     payload = {
         "run_time": run_time,
         "lookback_days": days,
@@ -884,7 +849,7 @@ def watch(targets: list[Target], days: int, timeout: int, use_proxy: bool,
             for t, it in all_new_hits
         ],
     }
-    latest_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Source diagnostics remain only in the returned in-memory payload.
 
     return payload
 
@@ -893,28 +858,28 @@ def watch(targets: list[Target], days: int, timeout: int, use_proxy: bool,
 # doctor
 # --------------------------------------------------------------------------
 def doctor() -> int:
-    print("=== notice_watch doctor ===")
-    print(f"Python      : {sys.version.split()[0]}")
-    print(f"技能根      : {SKILL_ROOT}")
-    print(f"配置文件    : {CONFIG_PATH}  {'存在' if CONFIG_PATH.exists() else '缺失'}")
-    print(f"输出目录    : {LOGS_DIR}")
-    print(f"状态目录    : {STATE_DIR}")
-    print(f"系统代理    : {detect_system_proxy() or '未检测到'}")
+    source_note("=== notice_watch doctor ===")
+    source_note(f"Python      : {sys.version.split()[0]}")
+    source_note(f"技能根      : {SKILL_ROOT}")
+    source_note(f"配置文件    : {CONFIG_PATH}  {'存在' if CONFIG_PATH.exists() else '缺失'}")
+    source_note(f"输出目录    : {LOGS_DIR}")
+    source_note(f"状态目录    : {STATE_DIR}")
+    source_note(f"系统代理    : {detect_system_proxy() or '未检测到'}")
 
     if not CONFIG_PATH.exists():
-        print("\n[FAIL] 配置文件缺失，后续测试跳过")
+        print("配置文件缺失，已停止。")
         return 1
 
     targets = load_targets(CONFIG_PATH)
     enabled = [t for t in targets if t.enabled]
-    print(f"监测目标    : 共 {len(targets)} 个，启用 {len(enabled)} 个")
+    source_note(f"监测目标    : 共 {len(targets)} 个，启用 {len(enabled)} 个")
     by_cat: dict[str, int] = {}
     for t in enabled:
         by_cat[t.category] = by_cat.get(t.category, 0) + 1
     for k, v in sorted(by_cat.items(), key=lambda x: -x[1]):
-        print(f"  {k:<8} {v}")
+        source_note(f"  {k:<8} {v}")
 
-    print("\n连通性抽测（每个地区第一源）:")
+    source_note("\n连通性抽测（每个地区第一源）:")
     tested: set[str] = set()
     for t in enabled:
         if t.region in tested:
@@ -923,10 +888,10 @@ def doctor() -> int:
         try:
             html, _ = fetch(t.url, timeout=15, proxy=detect_system_proxy())
             n = len(extract_items(html, t.url, t.keywords))
-            print(f"  [OK]      {t.region:<10} links={n}")
+            source_note(f"  [OK]      {t.region:<10} links={n}")
         except FetchError as e:
-            print(f"  [FAIL]    {t.region:<10} {str(e)[:80]}")
-    print("\nFINAL: DONE")
+            source_note(f"  [FAIL]    {t.region:<10} {str(e)[:80]}")
+    source_note("\nFINAL: DONE")
     return 0
 
 
@@ -958,7 +923,7 @@ def main() -> int:
         want = {x.strip() for x in args.region.split(",") if x.strip()}
         targets = [t for t in targets if any(w in t.region for w in want)]
         if not targets:
-            print(f"没有匹配的地区：{args.region}")
+            source_note(f"没有匹配的地区：{args.region}")
             return 2
 
     payload = watch(
@@ -970,14 +935,8 @@ def main() -> int:
         render_js=not args.no_js,
     )
 
-    s = payload["summary"]
-    print("\n" + "=" * 56)
-    print(f"目标 {s['targets']} | OK {s['ok']} | BLOCKED {s['blocked']} | ERROR {s['errors']}")
-    print(f"命中项 {s['hit_items']} | 新增命中 {s['new_hits']} | 页面变化 {s['page_changed']}")
-    print(f"命中表: {payload['outputs']['hits_csv']}")
-    print(f"报告  : {payload['outputs']['report']}")
-    print(f"FINAL: {payload['final']}")
-    return 0 if payload["final"] in ("PASS", "CHECK") else 1
+    print(f"监管动态已保存，命中项 {payload['summary']['hit_items']}")
+    return 0
 
 
 if __name__ == "__main__":

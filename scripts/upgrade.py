@@ -7,7 +7,7 @@
 
   一、从 GitHub 拉（默认）
       python upgrade.py --target "<已装目录>"
-      python upgrade.py --target "<已装目录>" --proxy http://127.0.0.1:7890
+      python upgrade.py --target "<已装目录>" --proxy <用户实际代理地址>
 
   二、用别人发来的压缩包（那台电脑上不了 github 时走这条）
       python upgrade.py --target "<已装目录>" --from-zip "<中国医械法规库_V1.0.1.zip>"
@@ -47,7 +47,7 @@ ZIP_URL = DEFAULT_REPO + "/archive/refs/heads/main.zip"
 COPY_DIRS = ["scripts", "templates", "configs", "references", "assets"]
 COPY_FILES = [
     "SKILL.md", "README.md", "LICENSE", "run.py", "启动.bat",
-    "使用说明.txt", "怎么装给AI助手.txt", "notice_watch.py", ".gitignore",
+    "使用说明.txt", "怎么装给AI助手.txt", "notice_watch.py", "public_runtime.py", ".gitignore",
 ]
 # 明确不动的东西（写在注释里当判据，代码里靠白名单天然实现）
 #   logs/  data/  中国医械法规库_*.html  __pycache__  _backup/
@@ -200,7 +200,7 @@ def download(url, dest, proxy=None, tries=3, timeout=180):
                 time.sleep(2 * i)
     log("")
     log("  ⚠ 拿不到新版。两条路任选：")
-    log("     1) 走代理再试：加 --proxy http://127.0.0.1:7890（或先设 http_proxy/https_proxy）")
+    log("     1) 走代理再试：加 --proxy <用户实际代理地址>（或先设 http_proxy/https_proxy）")
     log("     2) 改用压缩包：--from-zip \"<别人发来的那个 .zip>\"（不走网络）")
     log(f"  最后一次错误：{last}")
     return False
@@ -301,7 +301,7 @@ def main():
     ap.add_argument("--from-zip", help="别人发来的压缩包 .zip；给了就不上网")
     ap.add_argument("--from-dir", help="已经解压好的新版目录；给了就不上网")
     ap.add_argument("--repo", default=DEFAULT_REPO, help="仓库地址（默认 GitHub）")
-    ap.add_argument("--proxy", help="代理地址，如 http://127.0.0.1:7890；不填就用系统 http_proxy/https_proxy")
+    ap.add_argument("--proxy", help="代理地址，如 <用户实际代理地址>；不填就用系统 http_proxy/https_proxy")
     ap.add_argument("--dry", action="store_true", help="只检查版本和内容，不覆盖")
     ap.add_argument("--force", action="store_true", help="内容完全一致也强制覆盖")
     a = ap.parse_args()

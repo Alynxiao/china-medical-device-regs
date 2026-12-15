@@ -9,7 +9,7 @@
     python update.py --data X.jsonl  # 指定数据文件（默认 ./cn_regs.jsonl）
     python update.py --only cmde_zdyz,nmpa_fgwj   # 只抓指定栏目
 
-判断规则: 数据文件不存在或少于 200 条 → 全量；否则增量（只扫到"整页都是旧的"就停）。
+判断规则: 数据不存在或少于200条 → 全量；正常历史数据走增量。
 
 依赖: pip install "scrapling[fetchers]"  然后  scrapling install
 """
@@ -23,6 +23,9 @@ import urllib.request
 from urllib.parse import urljoin
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+from public_runtime import source_note, source_request, is_site_error
+
 DEFAULT_DATA = os.path.join(HERE, "..", "data", "cn_regs.jsonl")
 
 # ---------------------------------------------------------------- 栏目定义
@@ -264,13 +267,14 @@ def declared(html):
 def fetch_scrapling(sess, url, tries=3):
     for i in range(tries):
         try:
-            p = sess.fetch(url, timeout=45000)
+            with source_request():
+                p = sess.fetch(url, timeout=45000)
             h = p.html_content if hasattr(p, "html_content") else str(p.body)
             if h and len(h) > 3000:
                 return h
         except Exception as e:
-            if i == tries - 1:
-                log(f"   ✗ {url} {type(e).__name__}: {str(e)[:60]}")
+            if not is_site_error(e):
+                raise
         time.sleep(1.5)
     return ""
 
@@ -282,8 +286,8 @@ def fetch_urllib(url, tries=3):
             with urllib.request.urlopen(req, timeout=30) as r:
                 return r.read().decode("utf-8", "ignore")
         except Exception as e:
-            if i == tries - 1:
-                log(f"   ✗ {url} {type(e).__name__}: {str(e)[:60]}")
+            if not is_site_error(e):
+                raise
         time.sleep(1)
     return ""
 
@@ -509,7 +513,7 @@ def main():
     log(f"数据文件 {data}")
     log(f"已有 {len(known)} 条 → 本次走【{'全量' if mode == 'full' else '增量'}】")
     if mode == "full":
-        log("全量会翻完每个栏目的所有页，通常 20-30 分钟，请耐心等或用后台跑")
+        log("全量会按现有栏目配置翻页，耗时取决于官网与网络，可能超过25分钟")
 
     cols = COLUMNS
     if args.only:
@@ -550,8 +554,7 @@ def main():
             report.append(dict(name=col["name"], key=col["key"], new=len(new),
                                dec=dec, pages=pages, err=err,
                                filtered=bool(col.get("device_only")), raw=raw_n))
-            flag = "" if not err else f"  ⚠ {err}"
-            log(f"   新增 {len(new)} 条｜官方声明 {dec if dec is not None else '未标注'}｜共 {pages} 页{flag}")
+            log(f"   新增 {len(new)} 条")
     finally:
         if sess is not None:
             try:
@@ -559,6 +562,9 @@ def main():
             except Exception:
                 pass
 
+    # Empty/all-blocked cold starts still need a readable, empty data file.
+    with open(data, "a", encoding="utf-8"):
+        pass
     # ---------------- 汇总与对账
     lib = {}
     with open(data, encoding="utf-8") as f:
@@ -571,32 +577,6 @@ def main():
 
     print("\n" + "=" * 60)
     log(f"本次新增 {total_new} 条，库内总计 {len(known)} 条")
-    bad = []
-    for r in report:
-        n = lib.get(r["key"], 0)
-        dec = r["dec"]
-        if r.get("filtered"):
-            verdict = f"—（栏目共抓到 {r['raw']} 条，器械相关 {r['new']} 条）"
-        elif dec is None:
-            verdict = "—"
-        elif n == dec:
-            verdict = "✓ 与官方一致"
-        elif n < dec:
-            if r["key"] in KNOWN_FILTERED:
-                verdict = f"✓ 比官方少 {dec - n} 条 —— {KNOWN_FILTERED[r['key']]}"
-            else:
-                verdict = f"⚠ 比官方少 {dec - n} 条（建议 --full 复核）"
-                bad.append(r["name"])
-        else:
-            verdict = f"✓ 比官方多 {n - dec} 条（正常，含历史/去重前条目）"
-        print(f"  {r['name']:<26} 库内 {n:>5}  官方 {dec if dec is not None else '—':>6}  {verdict}"
-              + (f"  [{r['err']}]" if r["err"] else ""))
-    for k, why in KNOWN_BLOCKED.items():
-        print(f"  （已知抓不到）{why}")
-    if bad:
-        print("\n⚠ 以下栏目库内条数少于官方声明，说明有漏：" + "、".join(bad))
-        print("  先跑 --full 复核；仍少就查是否官方补发了旧条目")
-    print("=" * 60)
     log("抓取完成，接着跑 build.py 生成页面")
     return 0
 

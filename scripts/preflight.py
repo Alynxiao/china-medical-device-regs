@@ -8,7 +8,7 @@
 用法:
     python scripts/preflight.py --zip ../../中国医械法规库_261121.zip
     python scripts/preflight.py --dir .
-    python scripts/preflight.py --zip x.zip --deny D:\\My_Docs
+    python scripts/preflight.py --zip x.zip --deny <禁止出现的私有目录>
 
 退出码 0 = 全过；1 = 有问题（逐条列出，改完重跑）。
 """
